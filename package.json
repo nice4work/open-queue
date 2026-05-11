@@ -1,0 +1,49 @@
+{
+  "name": "@nice4work/open-queue",
+  "version": "1.0.11",
+  "description": "Message queue plugin for OpenCode - control message flow with hold/immediate modes",
+  "keywords": [
+    "opencode",
+    "plugin",
+    "queue",
+    "message-queue"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "@nice4work/open-queue": "./bin/install.js",
+    "open-queue": "./bin/install.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "bin",
+    "README.md",
+    "command"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "clean": "rm -rf dist",
+    "test": "npm run build && node --test test/queue.test.mjs"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "peerDependencies": {
+    "@opencode-ai/plugin": ">=1.0.0"
+  },
+  "devDependencies": {
+    "@opencode-ai/plugin": "^1.0.150",
+    "@opencode-ai/sdk": "^1.0.150",
+    "@types/node": "^20.14.10",
+    "typescript": "^5.9.3"
+  }
+}
