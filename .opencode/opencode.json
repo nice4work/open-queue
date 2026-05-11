@@ -1,0 +1,6 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugin": [
+    "/Users/joy/Documents/workshop/js_projects/projects/open-queue"
+  ]
+}
