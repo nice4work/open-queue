@@ -5,7 +5,7 @@
 - Added explicit guard to prevent automatic `/queue immediate` calls from flipping modes without a user command.
 - Updated toast lifecycle to always refresh on send and show a short-lived "Queue empty" toast when cleared.
 - Added bun-based tests that simulate real session event flow and queue draining behavior.
-- Bumped package version to 1.0.11 for publish.
+- Bumped package version to 1.0.12 for publish.
 
 ## Changes
 - `src/index.ts`
@@ -31,7 +31,7 @@
   - All tests passing.
 
 ## Publish
-- `npm publish --access public` succeeded for `@nice4work/open-queue@1.0.11`.
+- `npm publish --access public` succeeded for `@nice4work/open-queue@1.0.12`.
 - npm emitted warnings about `bin` entries (scoped bin key and install script path). Package published, but bin metadata may need cleanup if CLI behavior is impacted.
 
 ## Notes
