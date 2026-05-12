@@ -26,12 +26,15 @@ type QueuedMessage = {
   lineIndex?: number
 }
 
+type LoopState = { lastText: string; count: number }
+
 type QueueMode = "immediate" | "hold"
 
 type Env = {
   OPENCODE_MESSAGE_QUEUE_MODE?: string
   OPENCODE_MESSAGE_QUEUE_TOAST_DURATION_MS?: string
   OPENCODE_MESSAGE_QUEUE_EMPTY_TOAST_DURATION_MS?: string
+  OPENCODE_MESSAGE_QUEUE_INTERVAL_MS?: string
 }
 
 const ENV: Env = typeof process === "undefined" ? {} : (process.env as Env)
@@ -51,6 +54,12 @@ const EMPTY_TOAST_DURATION_MS = (() => {
   if (!raw) return 4_000
   const parsed = Number(raw)
   return Number.isFinite(parsed) ? parsed : 4_000
+})()
+const DEFAULT_INTERVAL_MS = (() => {
+  const raw = ENV.OPENCODE_MESSAGE_QUEUE_INTERVAL_MS
+  if (!raw) return 0
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0
 })()
 const INTERNAL_METADATA_KEY = "__open_queue_internal"
 
@@ -268,10 +277,13 @@ function resolveHashFile(hashPath: string): string {
 
 export const MessageQueuePlugin: Plugin = async ({ client }) => {
   let currentMode: QueueMode = DEFAULT_MODE
+  let intervalMs = DEFAULT_INTERVAL_MS
   const busyBySession = new Map<string, boolean>()
   const queueBySession = new Map<string, QueuedMessage[]>()
   const draining = new Set<string>()
   const lastQueueCommandBySession = new Map<string, { messageID: string }>()
+  const loopStates = new Map<string, LoopState>()
+  const loopDetectedSessions = new Set<string>()
 
   function getQueue(sessionID: string) {
     const existing = queueBySession.get(sessionID)
@@ -322,6 +334,7 @@ export const MessageQueuePlugin: Plugin = async ({ client }) => {
         if (!next) break
 
         next.status = "sending"
+        loopStates.set(sessionID, { lastText: "", count: 0 })
         try {
           await showQueueToast(sessionID)
         } catch {
@@ -340,7 +353,15 @@ export const MessageQueuePlugin: Plugin = async ({ client }) => {
             },
           })
           next.status = "sent"
-          if (next.filePath && next.lineIndex !== undefined) {
+          
+          if (loopDetectedSessions.has(sessionID)) {
+            loopDetectedSessions.delete(sessionID)
+            try {
+              await client.tui.showToast({
+                body: { title: "Queue", message: "Loop detected, task skipped", variant: "warning", duration: 5000 },
+              })
+            } catch {}
+          } else if (next.filePath && next.lineIndex !== undefined) {
             markTaskComplete(next.filePath, next.lineIndex)
           }
         } catch (error) {
@@ -354,6 +375,10 @@ export const MessageQueuePlugin: Plugin = async ({ client }) => {
           // TUI may not be active (e.g., API-only usage).
         }
         if (getPendingCount(queue) === 0) showedEmptyToast = true
+
+        if (intervalMs > 0 && getPendingCount(queue) > 0) {
+          await new Promise((resolve) => setTimeout(resolve, intervalMs))
+        }
       }
 
       queueBySession.set(sessionID, [])
@@ -376,22 +401,33 @@ export const MessageQueuePlugin: Plugin = async ({ client }) => {
           "Message queue control. Actions: 'hold' (queue messages), 'immediate' (send now), 'status' (show state), 'file' (parse checklist file). 'file' action REQUIRES 'path' argument. Returns count of parsed/queued tasks.",
         args: {
           action: tool.schema
-            .enum(["hold", "immediate", "status", "file"])
+            .enum(["hold", "immediate", "status", "file", "interval"])
             .optional()
-            .describe("Action: hold, immediate, status, or file"),
+            .describe("Action: hold, immediate, status, file, or interval"),
           path: tool.schema
             .string()
             .optional()
             .describe("REQUIRED for 'file' action: absolute path or #filename.md"),
+          minutes: tool.schema
+            .number()
+            .optional()
+            .describe("REQUIRED for 'interval' action: minutes between tasks (0 to disable)"),
         },
-        async execute({ action, path }, ctx) {
+        async execute({ action, path, minutes }, ctx) {
           const nextAction = action ?? "status"
           const queue = queueBySession.get(ctx.sessionID) ?? []
           const queueSize = getPendingCount(queue)
           const busy = busyBySession.get(ctx.sessionID) ?? false
 
           if (nextAction === "status") {
-            return `Mode: ${currentMode}\nQueued messages: ${queueSize}\nSession busy: ${busy}`
+            const intervalMin = Math.round(intervalMs / 60_000)
+            return `Mode: ${currentMode}\nQueued messages: ${queueSize}\nSession busy: ${busy}\nTask interval: ${intervalMin} min`
+          }
+
+          if (nextAction === "interval") {
+            if (minutes === undefined || minutes < 0) return "Error: minutes is required and must be >= 0. Usage: /queue interval 10"
+            intervalMs = Math.round(minutes * 60_000)
+            return `Task interval set to: ${minutes} min`
           }
 
           if (nextAction === "file") {
@@ -484,6 +520,23 @@ export const MessageQueuePlugin: Plugin = async ({ client }) => {
     },
 
     "chat.message": async (input, output) => {
+      if ((output.message.role as string) === "assistant" && !isInternalMessage(output.parts)) {
+        const text = output.parts.find(p => p.type === "text")?.text?.trim() ?? ""
+        const state = loopStates.get(input.sessionID) ?? { lastText: "", count: 0 }
+        
+        if (text === state.lastText && text !== "") {
+          state.count++
+          if (state.count >= 10) {
+            loopDetectedSessions.add(input.sessionID)
+            state.count = 0
+          }
+        } else {
+          state.count = 1
+          state.lastText = text
+        }
+        loopStates.set(input.sessionID, state)
+      }
+
       if (currentMode !== "hold") return
       if (isInternalMessage(output.parts)) return
 
