@@ -240,6 +240,20 @@ function markTaskComplete(filePath: string, lineIndex: number) {
   }
 }
 
+function markTaskFailed(filePath: string, lineIndex: number) {
+  const absolutePath = resolve(filePath)
+  const content = readFileSync(absolutePath, "utf-8")
+  const lines = content.split("\n")
+  const line = lines[lineIndex]
+  if (!line) return
+
+  const updated = line.replace(/^(\s*[-*+])\s+\[\s*\]/, "$1 [!]")
+  if (updated !== line) {
+    lines[lineIndex] = updated
+    writeFileSync(absolutePath, lines.join("\n"), "utf-8")
+  }
+}
+
 function resolveHashFile(hashPath: string): string {
   const filename = hashPath.slice(1)
   const cwd = process.cwd()
@@ -335,6 +349,7 @@ export const MessageQueuePlugin: Plugin = async ({ client }) => {
 
         next.status = "sending"
         loopStates.set(sessionID, { lastText: "", count: 0 })
+        loopDetectedSessions.delete(sessionID)
         try {
           await showQueueToast(sessionID)
         } catch {
@@ -356,9 +371,12 @@ export const MessageQueuePlugin: Plugin = async ({ client }) => {
           
           if (loopDetectedSessions.has(sessionID)) {
             loopDetectedSessions.delete(sessionID)
+            if (next.filePath && next.lineIndex !== undefined) {
+              markTaskFailed(next.filePath, next.lineIndex)
+            }
             try {
               await client.tui.showToast({
-                body: { title: "Queue", message: "Loop detected, task skipped", variant: "warning", duration: 5000 },
+                body: { title: "Queue", message: "Loop detected, task marked as abnormal", variant: "warning", duration: 5000 },
               })
             } catch {}
           } else if (next.filePath && next.lineIndex !== undefined) {
