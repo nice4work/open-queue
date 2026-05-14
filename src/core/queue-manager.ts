@@ -10,6 +10,7 @@ import { markTaskComplete, markTaskFailed } from "../utils/checklist.js"
  */
 export function createQueueManager(
   client: PluginInput["client"],
+  projectRoot: string,
   defaultMode: QueueMode,
   defaultIntervalMs: number,
   toastDurationMs: number,
@@ -195,5 +196,6 @@ export function createQueueManager(
     getLastCommand: (sessionID: string) => lastQueueCommandBySession.get(sessionID),
     setLastCommand: (sessionID: string, data: { messageID: string }) => { lastQueueCommandBySession.set(sessionID, data) },
     clearLastCommand: (sessionID: string) => { lastQueueCommandBySession.delete(sessionID) },
+    projectRoot,
   }
 }

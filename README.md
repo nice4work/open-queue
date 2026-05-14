@@ -34,8 +34,8 @@ This adds the plugin to your `opencode.json` and sets up the `/queue` command.
 /queue hold       # Queue messages until model is done
 /queue immediate  # Back to normal (sends any queued messages)
 /queue status     # Check current mode
-/queue file <path>  # Parse checklist file and queue pending tasks
-/queue file #tasks.md  # Use # syntax to find file in workspace
+/queue file <path>      # Parse checklist file and queue pending tasks
+/queue file #tasks.md   # Search docs/ or tasks/ directory for file
 ```
 
 Or just tell the model: "Turn on message queueing"
@@ -53,7 +53,9 @@ Create a markdown checklist file:
 - [x] Completed task (will be skipped)
 ```
 
-Run `/queue file tasks.md` or `/queue file @tasks.md` to parse and queue all pending tasks.
+Run `/queue file tasks.md` or `/queue file #tasks.md` to parse and queue all pending tasks.
+
+**`#filename` syntax**: Searches only `docs/` and `tasks/` directories under the project root. If the file is not found in either directory, an error is shown.
 
 ### Environment Variable
 

@@ -18,10 +18,11 @@ import { createToolHandler } from "./hooks/tool.js"
  * - core/: Queue state manager and drain logic
  * - hooks/: Plugin hook handlers (events, chat, tool)
  */
-export const MessageQueuePlugin: Plugin = async ({ client }) => {
+export const MessageQueuePlugin: Plugin = async ({ client, directory }) => {
   /** Initialize queue manager with configuration */
   const deps = createQueueManager(
     client,
+    directory,
     DEFAULT_MODE,
     DEFAULT_INTERVAL_MS,
     TOAST_DURATION_MS,

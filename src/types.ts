@@ -66,4 +66,5 @@ export type QueueManagerDeps = {
   getLastCommand: (sessionID: string) => { messageID: string } | undefined
   setLastCommand: (sessionID: string, data: { messageID: string }) => void
   clearLastCommand: (sessionID: string) => void
+  projectRoot: string
 }

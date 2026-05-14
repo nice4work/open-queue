@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "fs"
+import { readFileSync, writeFileSync, existsSync } from "fs"
 import { resolve, join } from "path"
 import type { ParsedTask } from "../types.js"
 
@@ -84,49 +84,19 @@ function updateTaskStatus(filePath: string, lineIndex: number, status: "x" | "!"
 
 /**
  * Resolve #filename.md syntax to absolute path
- * Searches workspace root, common directories, then recursively
+ * Searches only docs/ and tasks/ directories under project root
  */
-export function resolveHashFile(hashPath: string): string {
+export function resolveHashFile(hashPath: string, projectRoot: string): string {
   const filename = hashPath.slice(1)
-  const cwd = process.cwd()
 
-  // Check direct and common directories first
   const searchPaths = [
-    join(cwd, filename),
-    join(cwd, "examples", filename),
-    join(cwd, "docs", filename),
-    join(cwd, "tasks", filename),
+    join(projectRoot, "docs", filename),
+    join(projectRoot, "tasks", filename),
   ]
 
   for (const searchPath of searchPaths) {
     if (existsSync(searchPath)) return searchPath
   }
 
-  // Fallback: recursive search from workspace root
-  const found = searchInDir(cwd, filename)
-  if (!found) throw new Error(`File "${filename}" not found in workspace`)
-  return found
-}
-
-/**
- * Recursively search directory for filename
- * Skips hidden directories and node_modules
- */
-function searchInDir(dir: string, filename: string): string | null {
-  if (!existsSync(dir)) return null
-
-  const entries = readdirSync(dir)
-  for (const entry of entries) {
-    const fullPath = join(dir, entry)
-    const stat = statSync(fullPath)
-
-    if (stat.isDirectory() && !entry.startsWith(".") && !entry.startsWith("node_modules")) {
-      const found = searchInDir(fullPath, filename)
-      if (found) return found
-    }
-
-    if (stat.isFile() && entry === filename) return fullPath
-  }
-
-  return null
+  throw new Error(`File "${filename}" not found in docs/ or tasks/ directory`)
 }

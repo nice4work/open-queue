@@ -16,4 +16,4 @@ install: build
 	npm link
 
 publish: clean build
-	npm publish --access public
+	npm login && npm publish --access public

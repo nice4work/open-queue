@@ -75,7 +75,7 @@ function createChatPayload(sessionID, messageID, text) {
 }
 
 test.after(() => {
-  const files = ["tasks.md", "mixed-tasks.md", "empty-tasks.md", "multiline-tasks.md", "hash-tasks.md"]
+  const files = ["tasks.md", "mixed-tasks.md", "empty-tasks.md", "multiline-tasks.md"]
   files.forEach((file) => {
     try {
       unlinkSync(join(testDir, file))
@@ -83,11 +83,16 @@ test.after(() => {
       // ignore
     }
   })
+  try {
+    unlinkSync(join(testDir, "docs", "hash-tasks.md"))
+  } catch {
+    // ignore
+  }
 })
 
 test("queues file tasks: parses checklist and queues pending tasks", async () => {
   const { client, promptCalls, setIdleHandler } = createFakeClient()
-  const hooks = await MessageQueuePlugin({ client })
+  const hooks = await MessageQueuePlugin({ client, directory: testDir })
   const sessionID = "session-file-1"
 
   const filePath = createTempFile("tasks.md", `- [ ] Task A
@@ -128,7 +133,7 @@ test("queues file tasks: parses checklist and queues pending tasks", async () =>
 
 test("queues file tasks: parses multiline tasks", async () => {
   const { client, promptCalls, setIdleHandler } = createFakeClient()
-  const hooks = await MessageQueuePlugin({ client })
+  const hooks = await MessageQueuePlugin({ client, directory: testDir })
   const sessionID = "session-file-multiline"
 
   const filePath = createTempFile("multiline-tasks.md", `- [ ] Implement auth
@@ -174,7 +179,7 @@ test("queues file tasks: parses multiline tasks", async () => {
 
 test("queues file tasks: marks completed tasks in original file", async () => {
   const { client, setIdleHandler } = createFakeClient()
-  const hooks = await MessageQueuePlugin({ client })
+  const hooks = await MessageQueuePlugin({ client, directory: testDir })
   const sessionID = "session-file-2"
 
   const filePath = createTempFile("mixed-tasks.md", `- [ ] First task
@@ -206,7 +211,7 @@ test("queues file tasks: marks completed tasks in original file", async () => {
 
 test("queues file tasks: returns message when all tasks completed", async () => {
   const { client } = createFakeClient()
-  const hooks = await MessageQueuePlugin({ client })
+  const hooks = await MessageQueuePlugin({ client, directory: testDir })
   const sessionID = "session-file-3"
 
   const filePath = createTempFile("empty-tasks.md", `- [x] Done 1
@@ -222,7 +227,7 @@ test("queues file tasks: returns message when all tasks completed", async () => 
 
 test("queues file tasks: returns error for missing file", async () => {
   const { client } = createFakeClient()
-  const hooks = await MessageQueuePlugin({ client })
+  const hooks = await MessageQueuePlugin({ client, directory: testDir })
   const sessionID = "session-file-4"
 
   const result = await hooks.tool.queue.execute(
@@ -235,7 +240,7 @@ test("queues file tasks: returns error for missing file", async () => {
 
 test("queues file tasks: returns error when path is missing", async () => {
   const { client } = createFakeClient()
-  const hooks = await MessageQueuePlugin({ client })
+  const hooks = await MessageQueuePlugin({ client, directory: testDir })
   const sessionID = "session-file-5"
 
   const result = await hooks.tool.queue.execute(
@@ -248,15 +253,15 @@ test("queues file tasks: returns error when path is missing", async () => {
 
 test("queues file tasks: supports #filename syntax", async () => {
   const { client, promptCalls, setIdleHandler } = createFakeClient()
-  const hooks = await MessageQueuePlugin({ client })
+  const hooks = await MessageQueuePlugin({ client, directory: testDir })
   const sessionID = "session-file-hash"
 
-  const filePath = createTempFile("hash-tasks.md", `- [ ] Task Alpha
+  const docsDir = join(testDir, "docs")
+  mkdirSync(docsDir, { recursive: true })
+  const filePath = join(docsDir, "hash-tasks.md")
+  writeFileSync(filePath, `- [ ] Task Alpha
 - [ ] Task Beta
-- [x] Task Gamma (done)`)
-
-  const originalCwd = process.cwd()
-  process.chdir(testDir)
+- [x] Task Gamma (done)`, "utf-8")
 
   setIdleHandler(() => {
     hooks.event?.({
@@ -264,8 +269,7 @@ test("queues file tasks: supports #filename syntax", async () => {
     })
   })
 
-  try {
-    const result = await hooks.tool.queue.execute(
+  const result = await hooks.tool.queue.execute(
       { action: "file", path: "#hash-tasks.md" },
       { sessionID, messageID: "msg-file-hash", agent: "assistant", abort: new AbortController().signal },
     )
@@ -283,14 +287,11 @@ test("queues file tasks: supports #filename syntax", async () => {
 
     const sentTexts = promptCalls.map((call) => call.body.parts.find((p) => p.type === "text")?.text)
     assert.deepStrictEqual(sentTexts, ["Task Alpha", "Task Beta"])
-  } finally {
-    process.chdir(originalCwd)
-  }
 })
 
 test("queues messages while busy and replaces UI parts", async () => {
   const { client, promptCalls, toastCalls } = createFakeClient()
-  const hooks = await MessageQueuePlugin({ client })
+  const hooks = await MessageQueuePlugin({ client, directory: testDir })
   const sessionID = "session-1"
 
   await hooks.event?.({
@@ -309,7 +310,7 @@ test("queues messages while busy and replaces UI parts", async () => {
 
 test("queues messages during drain and sends in order", async () => {
   const { client, promptCalls, toastCalls, setIdleHandler } = createFakeClient()
-  const hooks = await MessageQueuePlugin({ client })
+  const hooks = await MessageQueuePlugin({ client, directory: testDir })
   const sessionID = "session-2"
 
   setIdleHandler(() => {
@@ -357,7 +358,7 @@ test("queues messages during drain and sends in order", async () => {
 
 test("blocks automatic immediate mode changes without a /queue command", async () => {
   const { client } = createFakeClient()
-  const hooks = await MessageQueuePlugin({ client })
+  const hooks = await MessageQueuePlugin({ client, directory: testDir })
   const sessionID = "session-3"
 
   const immediateResult = await hooks.tool.queue.execute(

@@ -65,7 +65,7 @@ export function createToolHandler(deps: QueueManagerDeps): ToolDefinition {
           return "Error: file path is required. Usage: /queue file <path> or /queue file #filename.md"
         }
         try {
-          const resolvedPath = path.startsWith("#") ? resolveHashFile(path) : resolve(path)
+          const resolvedPath = path.startsWith("#") ? resolveHashFile(path, deps.projectRoot) : resolve(path)
           const { tasks } = parseChecklistFile(resolvedPath)
           const pendingTasks = tasks.filter((t) => !t.done)
 
