@@ -22,10 +22,14 @@ function createTempFile(name, content) {
 function createFakeClient() {
   const promptCalls = []
   const toastCalls = []
+  let idleHandler = null
 
   const session = {
     prompt: (args) => {
       promptCalls.push(args)
+      if (idleHandler) {
+        setTimeout(idleHandler, 0)
+      }
       return Promise.resolve({ ok: true })
     },
   }
@@ -41,6 +45,7 @@ function createFakeClient() {
     client: { session, tui },
     promptCalls,
     toastCalls,
+    setIdleHandler: (handler) => { idleHandler = handler },
   }
 }
 
@@ -81,7 +86,7 @@ test.after(() => {
 })
 
 test("queues file tasks: parses checklist and queues pending tasks", async () => {
-  const { client, promptCalls } = createFakeClient()
+  const { client, promptCalls, setIdleHandler } = createFakeClient()
   const hooks = await MessageQueuePlugin({ client })
   const sessionID = "session-file-1"
 
@@ -89,6 +94,12 @@ test("queues file tasks: parses checklist and queues pending tasks", async () =>
 - [ ] Task B
 - [x] Task C (done)
 - [ ] Task D`)
+
+  setIdleHandler(() => {
+    hooks.event?.({
+      event: { type: "session.status", properties: { sessionID, status: { type: "idle" } } },
+    })
+  })
 
   const result = await hooks.tool.queue.execute(
     { action: "file", path: filePath },
@@ -116,7 +127,7 @@ test("queues file tasks: parses checklist and queues pending tasks", async () =>
 })
 
 test("queues file tasks: parses multiline tasks", async () => {
-  const { client, promptCalls } = createFakeClient()
+  const { client, promptCalls, setIdleHandler } = createFakeClient()
   const hooks = await MessageQueuePlugin({ client })
   const sessionID = "session-file-multiline"
 
@@ -129,6 +140,12 @@ test("queues file tasks: parses multiline tasks", async () => {
   Already configured PostgreSQL
 - [ ] Write tests
   Cover all endpoints with supertest`)
+
+  setIdleHandler(() => {
+    hooks.event?.({
+      event: { type: "session.status", properties: { sessionID, status: { type: "idle" } } },
+    })
+  })
 
   const result = await hooks.tool.queue.execute(
     { action: "file", path: filePath },
@@ -156,13 +173,19 @@ test("queues file tasks: parses multiline tasks", async () => {
 })
 
 test("queues file tasks: marks completed tasks in original file", async () => {
-  const { client } = createFakeClient()
+  const { client, setIdleHandler } = createFakeClient()
   const hooks = await MessageQueuePlugin({ client })
   const sessionID = "session-file-2"
 
   const filePath = createTempFile("mixed-tasks.md", `- [ ] First task
 - [x] Already done
 - [ ] Second task`)
+
+  setIdleHandler(() => {
+    hooks.event?.({
+      event: { type: "session.status", properties: { sessionID, status: { type: "idle" } } },
+    })
+  })
 
   await hooks.tool.queue.execute(
     { action: "file", path: filePath },
@@ -224,7 +247,7 @@ test("queues file tasks: returns error when path is missing", async () => {
 })
 
 test("queues file tasks: supports #filename syntax", async () => {
-  const { client, promptCalls } = createFakeClient()
+  const { client, promptCalls, setIdleHandler } = createFakeClient()
   const hooks = await MessageQueuePlugin({ client })
   const sessionID = "session-file-hash"
 
@@ -234,6 +257,12 @@ test("queues file tasks: supports #filename syntax", async () => {
 
   const originalCwd = process.cwd()
   process.chdir(testDir)
+
+  setIdleHandler(() => {
+    hooks.event?.({
+      event: { type: "session.status", properties: { sessionID, status: { type: "idle" } } },
+    })
+  })
 
   try {
     const result = await hooks.tool.queue.execute(
@@ -279,9 +308,15 @@ test("queues messages while busy and replaces UI parts", async () => {
 })
 
 test("queues messages during drain and sends in order", async () => {
-  const { client, promptCalls, toastCalls } = createFakeClient()
+  const { client, promptCalls, toastCalls, setIdleHandler } = createFakeClient()
   const hooks = await MessageQueuePlugin({ client })
   const sessionID = "session-2"
+
+  setIdleHandler(() => {
+    hooks.event?.({
+      event: { type: "session.status", properties: { sessionID, status: { type: "idle" } } },
+    })
+  })
 
   await hooks.event?.({
     event: { type: "session.status", properties: { sessionID, status: { type: "busy" } } },

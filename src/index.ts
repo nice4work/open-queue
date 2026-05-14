@@ -295,6 +295,7 @@ export const MessageQueuePlugin: Plugin = async ({ client }) => {
   const busyBySession = new Map<string, boolean>()
   const queueBySession = new Map<string, QueuedMessage[]>()
   const draining = new Set<string>()
+  const awaitingBusy = new Set<string>()
   const lastQueueCommandBySession = new Map<string, { messageID: string }>()
   const loopStates = new Map<string, LoopState>()
   const loopDetectedSessions = new Set<string>()
@@ -340,70 +341,62 @@ export const MessageQueuePlugin: Plugin = async ({ client }) => {
     const queue = queueBySession.get(sessionID) ?? []
     if (queue.length === 0) return
 
-    draining.add(sessionID)
-    try {
-      let showedEmptyToast = false
-      while (true) {
-        const next = queue.find((item) => item.status === "queued")
-        if (!next) break
-
-        next.status = "sending"
-        loopStates.set(sessionID, { lastText: "", count: 0 })
-        loopDetectedSessions.delete(sessionID)
-        try {
-          await showQueueToast(sessionID)
-        } catch {
-          // TUI may not be active (e.g., API-only usage).
-        }
-
-        try {
-          await client.session.prompt({
-            path: { id: sessionID },
-            body: {
-              agent: next.agent,
-              model: next.model,
-              system: next.system,
-              tools: next.tools,
-              parts: markInternalParts(next.parts),
-            },
-          })
-          next.status = "sent"
-          
-          if (loopDetectedSessions.has(sessionID)) {
-            loopDetectedSessions.delete(sessionID)
-            if (next.filePath && next.lineIndex !== undefined) {
-              markTaskFailed(next.filePath, next.lineIndex)
-            }
-            try {
-              await client.tui.showToast({
-                body: { title: "Queue", message: "Loop detected, task marked as abnormal", variant: "warning", duration: 5000 },
-              })
-            } catch {}
-          } else if (next.filePath && next.lineIndex !== undefined) {
-            markTaskComplete(next.filePath, next.lineIndex)
-          }
-        } catch (error) {
-          next.status = "queued"
-          throw error
-        }
-
-        try {
-          await showQueueToast(sessionID)
-        } catch {
-          // TUI may not be active (e.g., API-only usage).
-        }
-        if (getPendingCount(queue) === 0) showedEmptyToast = true
-
-        if (intervalMs > 0 && getPendingCount(queue) > 0) {
-          await new Promise((resolve) => setTimeout(resolve, intervalMs))
-        }
-      }
-
+    const next = queue.find((item) => item.status === "queued")
+    if (!next) {
       queueBySession.set(sessionID, [])
       try {
-        if (!showedEmptyToast) {
-          await showQueueToast(sessionID, { forceEmpty: true })
+        await showQueueToast(sessionID, { forceEmpty: true })
+      } catch {
+        // TUI may not be active (e.g., API-only usage).
+      }
+      return
+    }
+
+    draining.add(sessionID)
+    try {
+      next.status = "sending"
+      loopStates.set(sessionID, { lastText: "", count: 0 })
+      loopDetectedSessions.delete(sessionID)
+      try {
+        await showQueueToast(sessionID)
+      } catch {
+        // TUI may not be active (e.g., API-only usage).
+      }
+
+      try {
+        awaitingBusy.add(sessionID)
+        await client.session.prompt({
+          path: { id: sessionID },
+          body: {
+            agent: next.agent,
+            model: next.model,
+            system: next.system,
+            tools: next.tools,
+            parts: markInternalParts(next.parts),
+          },
+        })
+        next.status = "sent"
+
+        if (loopDetectedSessions.has(sessionID)) {
+          loopDetectedSessions.delete(sessionID)
+          if (next.filePath && next.lineIndex !== undefined) {
+            markTaskFailed(next.filePath, next.lineIndex)
+          }
+          try {
+            await client.tui.showToast({
+              body: { title: "Queue", message: "Loop detected, task marked as abnormal", variant: "warning", duration: 5000 },
+            })
+          } catch {}
+        } else if (next.filePath && next.lineIndex !== undefined) {
+          markTaskComplete(next.filePath, next.lineIndex)
         }
+      } catch (error) {
+        next.status = "queued"
+        throw error
+      }
+
+      try {
+        await showQueueToast(sessionID)
       } catch {
         // TUI may not be active (e.g., API-only usage).
       }
@@ -472,8 +465,9 @@ export const MessageQueuePlugin: Plugin = async ({ client }) => {
                 })
               }
 
-              const newQueueSize = getPendingCount(queueBySession.get(ctx.sessionID) ?? [])
-              if (!busy) {
+              const isBusy = busyBySession.get(ctx.sessionID) ?? false
+              const isDraining = draining.has(ctx.sessionID)
+              if (!isBusy && !isDraining) {
                 await drain(ctx.sessionID)
               }
               return `Parsed ${tasks.length} tasks, queued ${pendingTasks.length} pending tasks.\nUse /queue status to check details.`
@@ -521,6 +515,9 @@ export const MessageQueuePlugin: Plugin = async ({ client }) => {
         const queue = queueBySession.get(sessionID) ?? []
         const hasPending = getPendingCount(queue) > 0
         if (!busy && (currentMode === "hold" || hasPending)) {
+          if (intervalMs > 0 && hasPending) {
+            await new Promise((resolve) => setTimeout(resolve, intervalMs))
+          }
           await drain(sessionID)
         }
         return
@@ -532,6 +529,9 @@ export const MessageQueuePlugin: Plugin = async ({ client }) => {
         const queue = queueBySession.get(sessionID) ?? []
         const hasPending = getPendingCount(queue) > 0
         if (currentMode === "hold" || hasPending) {
+          if (intervalMs > 0 && hasPending) {
+            await new Promise((resolve) => setTimeout(resolve, intervalMs))
+          }
           await drain(sessionID)
         }
       }
@@ -561,7 +561,7 @@ export const MessageQueuePlugin: Plugin = async ({ client }) => {
       const existingQueue = queueBySession.get(input.sessionID)
       const pendingCount = existingQueue ? getPendingCount(existingQueue) : 0
       const busy = busyBySession.get(input.sessionID) ?? false
-      const shouldQueue = busy || draining.has(input.sessionID) || pendingCount > 0
+      const shouldQueue = busy || draining.has(input.sessionID) || awaitingBusy.has(input.sessionID) || pendingCount > 0
       if (!shouldQueue) return
 
       const originalParts = [...output.parts]
