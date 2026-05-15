@@ -3,6 +3,7 @@ import type { QueueManagerDeps } from "../types.js"
 /**
  * Create event handler for session status and command tracking
  * Triggers queue drain when session becomes idle
+ * Handles loop detection and task recovery
  */
 export function createEventHandler(deps: QueueManagerDeps) {
   return async ({ event }: { event: { type: string; properties: Record<string, unknown> } }) => {
@@ -21,7 +22,7 @@ export function createEventHandler(deps: QueueManagerDeps) {
 
     /**
      * Session status changes - trigger drain when idle
-     * busy=false means model finished, time to send next queued message
+     * Also handles loop detection and task recovery
      */
     if (event.type === "session.status") {
       const { sessionID, status } = event.properties as {
@@ -31,12 +32,22 @@ export function createEventHandler(deps: QueueManagerDeps) {
       const busy = status.type !== "idle"
       deps.setBusy(sessionID, busy)
 
-      if (!busy && (deps.getMode() === "hold" || deps.hasPending(sessionID))) {
-        const intervalMs = deps.getInterval()
-        if (intervalMs > 0 && deps.hasPending(sessionID)) {
-          await new Promise((resolve) => setTimeout(resolve, intervalMs))
+      /**
+       * When session becomes idle after running a task:
+       * 1. Check if loop was detected during execution
+       * 2. If yes, restore working tree and mark task failed
+       * 3. Then drain next task
+       */
+      if (!busy) {
+        await deps.handleTaskComplete(sessionID)
+
+        if (deps.getMode() === "hold" || deps.hasPending(sessionID)) {
+          const intervalMs = deps.getInterval()
+          if (intervalMs > 0 && deps.hasPending(sessionID)) {
+            await new Promise((resolve) => setTimeout(resolve, intervalMs))
+          }
+          await deps.drain(sessionID)
         }
-        await deps.drain(sessionID)
       }
       return
     }
@@ -48,6 +59,12 @@ export function createEventHandler(deps: QueueManagerDeps) {
     if (event.type === "session.idle") {
       const { sessionID } = event.properties as { sessionID: string }
       deps.setBusy(sessionID, false)
+
+      /**
+       * Check for loop detection before draining next task
+       * If loop was detected, restore changes and mark task failed
+       */
+      await deps.handleTaskComplete(sessionID)
 
       if (deps.getMode() === "hold" || deps.hasPending(sessionID)) {
         const intervalMs = deps.getInterval()

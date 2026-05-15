@@ -26,7 +26,12 @@ export type QueuedMessage = {
 }
 
 /** Loop detection state per session */
-export type LoopState = { lastText: string; count: number }
+export type LoopState = {
+  lastText: string
+  lastTokens: Set<string>
+  similarityCount: number
+  outputCount: number
+}
 
 /** Queue operation mode */
 export type QueueMode = "immediate" | "hold"
@@ -61,8 +66,12 @@ export type QueueManagerDeps = {
   getPendingCount: (sessionID: string) => number
   enqueue: (sessionID: string, item: QueuedMessage) => void
   drain: (sessionID: string) => Promise<void>
+  skip: (sessionID: string) => Promise<void>
+  handleTaskComplete: (sessionID: string) => Promise<void>
   showQueueToast: (sessionID: string, options?: { forceEmpty?: boolean }) => Promise<void>
   trackLoop: (sessionID: string, text: string) => boolean
+  isLoopDetected: (sessionID: string) => boolean
+  clearLoopState: (sessionID: string) => void
   getLastCommand: (sessionID: string) => { messageID: string } | undefined
   setLastCommand: (sessionID: string, data: { messageID: string }) => void
   clearLastCommand: (sessionID: string) => void

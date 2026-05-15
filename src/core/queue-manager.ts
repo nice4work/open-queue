@@ -1,3 +1,4 @@
+import { execSync } from "child_process"
 import type { PluginInput } from "@opencode-ai/plugin"
 import type { QueuedMessage, QueueMode, LoopState, QueueManagerDeps } from "../types.js"
 import { markInternalParts } from "../utils/parts.js"
@@ -40,6 +41,12 @@ export function createQueueManager(
   /** Sessions where loop was detected */
   const loopDetectedSessions = new Set<string>()
 
+  /** Currently sending task per session (for skip/abort/loop handling) */
+  const currentTaskBySession = new Map<string, QueuedMessage>()
+
+  /** Last completed task per session (for post-completion loop check) */
+  const lastSentTaskBySession = new Map<string, QueuedMessage>()
+
   /** Get or create queue for session */
   function getQueue(sessionID: string): QueuedMessage[] {
     let queue = queueBySession.get(sessionID)
@@ -77,6 +84,80 @@ export function createQueueManager(
   }
 
   /**
+   * Restore working tree to last commit state
+   * Uses git restore to undo all uncommitted changes
+   */
+  function restoreWorkingTree(): void {
+    try {
+      execSync("git restore .", { cwd: projectRoot, stdio: "pipe" })
+    } catch {
+      // Git not available or not a git repo, skip restore
+    }
+  }
+
+  /**
+   * Handle loop detection after task completes
+   * Restores working tree, marks task as failed, shows warning
+   */
+  async function handleLoopDetected(sessionID: string, task: QueuedMessage): Promise<void> {
+    loopDetectedSessions.delete(sessionID)
+
+    // Restore working tree to undo loop task changes
+    restoreWorkingTree()
+
+    // Mark task as failed in checklist file
+    if (task.filePath && task.lineIndex !== undefined) {
+      markTaskFailed(task.filePath, task.lineIndex)
+    }
+
+    try {
+      await client.tui.showToast({
+        body: {
+          title: "Queue",
+          message: "Loop detected, task changes reverted, moving to next task",
+          variant: "warning",
+          duration: 5000,
+        },
+      })
+    } catch {
+      // TUI may not be active
+    }
+  }
+
+  /**
+   * Skip current task without executing it
+   * Marks as skipped and drains next task
+   */
+  async function skip(sessionID: string): Promise<void> {
+    const queue = queueBySession.get(sessionID) ?? []
+    const current = queue.find((item) => item.status === "sending" || item.status === "queued")
+    if (!current) return
+
+    // Mark current task as skipped (treat as sent without execution)
+    current.status = "sent"
+
+    if (current.filePath && current.lineIndex !== undefined) {
+      markTaskFailed(current.filePath, current.lineIndex)
+    }
+
+    try {
+      await client.tui.showToast({
+        body: {
+          title: "Queue",
+          message: `Skipped: ${current.preview}`,
+          variant: "warning",
+          duration: 3000,
+        },
+      })
+    } catch {
+      // TUI may not be active
+    }
+
+    // Continue with next task
+    await drain(sessionID)
+  }
+
+  /**
    * Send next queued message for session (one at a time)
    * Waits for session.idle event to send next message
    */
@@ -98,9 +179,11 @@ export function createQueueManager(
     }
 
     draining.add(sessionID)
+    currentTaskBySession.set(sessionID, next)
+
     try {
       next.status = "sending"
-      loopStates.set(sessionID, { lastText: "", count: 0 })
+      loopStates.set(sessionID, { lastText: "", lastTokens: new Set(), similarityCount: 0, outputCount: 0 })
       loopDetectedSessions.delete(sessionID)
 
       try {
@@ -122,30 +205,11 @@ export function createQueueManager(
           },
         })
         next.status = "sent"
-
-        // Handle loop detection result
-        if (loopDetectedSessions.has(sessionID)) {
-          loopDetectedSessions.delete(sessionID)
-          if (next.filePath && next.lineIndex !== undefined) {
-            markTaskFailed(next.filePath, next.lineIndex)
-          }
-          try {
-            await client.tui.showToast({
-              body: {
-                title: "Queue",
-                message: "Loop detected, task marked as abnormal",
-                variant: "warning",
-                duration: 5000,
-              },
-            })
-          } catch {
-            // TUI may not be active
-          }
-        } else if (next.filePath && next.lineIndex !== undefined) {
-          markTaskComplete(next.filePath, next.lineIndex)
-        }
+        lastSentTaskBySession.set(sessionID, next)
+        currentTaskBySession.delete(sessionID)
       } catch (error) {
         next.status = "queued"
+        currentTaskBySession.delete(sessionID)
         throw error
       }
 
@@ -159,23 +223,96 @@ export function createQueueManager(
     }
   }
 
-  /** Track assistant responses for loop detection */
-  function trackLoop(sessionID: string, text: string): boolean {
-    const state = loopStates.get(sessionID) ?? { lastText: "", count: 0 }
+/** Similarity threshold for loop detection (0.0-1.0) */
+const LOOP_SIMILARITY_THRESHOLD = 0.85
 
-    if (text === state.lastText && text !== "") {
-      state.count++
-      if (state.count >= 10) {
-        loopDetectedSessions.add(sessionID)
-        state.count = 0
-      }
-    } else {
-      state.count = 1
-      state.lastText = text
+/** Consecutive high-similarity outputs to trigger loop detection */
+const LOOP_SIMILARITY_COUNT = 5
+
+/**
+ * Tokenize text into lowercase words for comparison
+ * Filters out punctuation and common filler words
+ */
+function tokenize(text: string): Set<string> {
+  return new Set(
+    text
+      .toLowerCase()
+      .replace(/[^\w\s]/g, "")
+      .split(/\s+/)
+      .filter((token) => token.length > 2)
+  )
+}
+
+/**
+ * Calculate Jaccard similarity between two token sets
+ * Returns ratio of intersection to union (0.0-1.0)
+ */
+function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 && b.size === 0) return 1
+  if (a.size === 0 || b.size === 0) return 0
+
+  let intersection = 0
+  for (const token of a) {
+    if (b.has(token)) intersection++
+  }
+
+  const union = a.size + b.size - intersection
+  return intersection / union
+}
+
+/**
+ * Track assistant responses for loop detection using content similarity
+ * Detects near-identical outputs (e.g., same content with minor timestamp changes)
+ * Returns true if loop is detected
+ */
+  function trackLoop(sessionID: string, text: string): boolean {
+    const state = loopStates.get(sessionID) ?? {
+      lastText: "",
+      lastTokens: new Set(),
+      similarityCount: 0,
+      outputCount: 0,
     }
 
+    state.outputCount++
+    const currentTokens = tokenize(text)
+
+    // Calculate similarity with previous output
+    const similarity = jaccardSimilarity(state.lastTokens, currentTokens)
+
+    if (similarity >= LOOP_SIMILARITY_THRESHOLD && state.lastTokens.size > 0) {
+      state.similarityCount++
+      if (state.similarityCount >= LOOP_SIMILARITY_COUNT) {
+        loopDetectedSessions.add(sessionID)
+        state.similarityCount = 0
+      }
+    } else {
+      state.similarityCount = 0
+    }
+
+    state.lastText = text
+    state.lastTokens = currentTokens
     loopStates.set(sessionID, state)
     return loopDetectedSessions.has(sessionID)
+  }
+
+  /**
+   * Handle task completion - check for loop detection and recover
+   * Called from event handler when session becomes idle
+   */
+  async function handleTaskComplete(sessionID: string): Promise<void> {
+    const lastTask = lastSentTaskBySession.get(sessionID)
+    if (!lastTask) return
+
+    if (loopDetectedSessions.has(sessionID)) {
+      // Loop detected - restore working tree and mark task failed
+      await handleLoopDetected(sessionID, lastTask)
+    } else if (lastTask.filePath && lastTask.lineIndex !== undefined) {
+      // Normal completion - mark task as complete
+      markTaskComplete(lastTask.filePath, lastTask.lineIndex)
+    }
+
+    lastSentTaskBySession.delete(sessionID)
+    loopDetectedSessions.delete(sessionID)
   }
 
   return {
@@ -191,8 +328,15 @@ export function createQueueManager(
     getPendingCount: (sessionID: string) => countPending(queueBySession.get(sessionID) ?? []),
     enqueue,
     drain,
+    skip,
+    handleTaskComplete,
     showQueueToast,
     trackLoop,
+    isLoopDetected: (sessionID: string) => loopDetectedSessions.has(sessionID),
+    clearLoopState: (sessionID: string) => {
+      loopDetectedSessions.delete(sessionID)
+      loopStates.delete(sessionID)
+    },
     getLastCommand: (sessionID: string) => lastQueueCommandBySession.get(sessionID),
     setLastCommand: (sessionID: string, data: { messageID: string }) => { lastQueueCommandBySession.set(sessionID, data) },
     clearLastCommand: (sessionID: string) => { lastQueueCommandBySession.delete(sessionID) },

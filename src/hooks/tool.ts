@@ -5,7 +5,7 @@ import { parseChecklistFile, resolveHashFile } from "../utils/checklist.js"
 
 /** Tool command arguments */
 type QueueArgs = {
-  action?: "hold" | "immediate" | "status" | "file" | "interval"
+  action?: "hold" | "immediate" | "status" | "file" | "interval" | "skip"
   path?: string
   minutes?: number
 }
@@ -24,12 +24,12 @@ type QueueContext = {
 export function createToolHandler(deps: QueueManagerDeps): ToolDefinition {
   return tool({
     description:
-      "Message queue control. Actions: 'hold' (queue messages), 'immediate' (send now), 'status' (show state), 'file' (parse checklist file). 'file' action REQUIRES 'path' argument. Returns count of parsed/queued tasks.",
+      "Message queue control. Actions: 'hold' (queue messages), 'immediate' (send now), 'status' (show state), 'file' (parse checklist file), 'skip' (skip current task). 'file' action REQUIRES 'path' argument. Returns count of parsed/queued tasks.",
     args: {
       action: tool.schema
-        .enum(["hold", "immediate", "status", "file", "interval"])
+        .enum(["hold", "immediate", "status", "file", "interval", "skip"])
         .optional()
-        .describe("Action: hold, immediate, status, file, or interval"),
+        .describe("Action: hold, immediate, status, file, interval, or skip"),
       path: tool.schema
         .string()
         .optional()
@@ -99,6 +99,12 @@ export function createToolHandler(deps: QueueManagerDeps): ToolDefinition {
         } catch (error) {
           return `Error reading file: ${error instanceof Error ? error.message : String(error)}`
         }
+      }
+
+      /** Skip current task and move to next */
+      if (action === "skip") {
+        await deps.skip(ctx.sessionID)
+        return `Skipped current task, processing next in queue.`
       }
 
       /** Switch to immediate mode (only via /queue command) */
